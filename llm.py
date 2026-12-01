@@ -1694,16 +1694,19 @@ def setup():
 
 def write_opencode(port=PORT):
     info = profile()
-    image = {'attachment': True, 'modalities': {'input': ['text', 'image'], 'output': ['text']}} if info['MMPROJ'] == '1' else {}
-    models = {m: dict({'name': 'DeepSeek-V4.1-Flash uncensored, reasoning effort %s' % e, 'tool_call': True, 'reasoning': True,
-                       'interleaved': {'field': 'reasoning_content'}, 'options': {'reasoningEffort': e},
-                       'limit': {'context': int(info['CTX']) // 2, 'output': 32768}}, **image) for m, e in model_efforts()}
+    capabilities = {'tools': True, 'input': ['text', 'image'] if info['MMPROJ'] == '1' else ['text'], 'output': ['text'],
+                    'reasoning': {'supported': True}}
+    models = {m: {'name': 'DeepSeek-V4.1-Flash uncensored, reasoning effort %s' % e,
+                  'settings': {'reasoningEffort': e}, 'compatibility': {'reasoningField': 'reasoning_content'},
+                  'capabilities': capabilities, 'limit': {'context': int(info['CTX']) // 2, 'output': 32768}}
+              for m, e in model_efforts()}
     cfg = {'$schema': 'https://opencode.ai/config.json',
-           'provider': {'ds41': {'npm': '@ai-sdk/openai-compatible', 'name': 'DeepSeek-V4.1-Flash on Colab',
-                                 'options': {'baseURL': 'http://%s:%d/v1' % (HOST, port), 'apiKey': '{file:%s}' % KEY_FILE.replace('\\', '/'),
-                                             'headerTimeout': 1800000, 'chunkTimeout': 900000},
-                                 'models': models}},
-           'model': 'ds41/ds41', 'small_model': 'ds41/ds41'}
+           'providers': {'ds41': {'name': 'DeepSeek-V4.1-Flash on Colab',
+                                  'package': '@opencode/ai/providers/openai-compatible',
+                                  'settings': {'baseURL': 'http://%s:%d/v1' % (HOST, port), 'apiKey': '{file:%s}' % KEY_FILE.replace('\\', '/'),
+                                              'headerTimeout': 1800000, 'chunkTimeout': 900000},
+                                  'models': models}},
+           'model': 'ds41/ds41'}
     with open(os.path.join(STATE, 'opencode.json'), 'w') as f:
         json.dump(cfg, f, indent=2)
 

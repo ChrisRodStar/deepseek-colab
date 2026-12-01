@@ -106,7 +106,7 @@ print(reply.choices[0].message.content)
 
 **Images** (when image input is on): send them the OpenAI way, as `image_url` parts with a `data:image/png;base64,...` URL.
 
-**opencode:** `python3 llm.py opencode [project folder]` starts opencode with the generated config: both models, tool calling, the right context limit, images when image input is on. It works the same in bash, PowerShell and cmd. To use the endpoint from your own opencode config instead, copy the `provider` block from `state/opencode.json` into it.
+**opencode:** `python3 llm.py opencode [project folder]` starts opencode with the generated config: both models, tool calling, the right context limit, images when image input is on. It works the same in bash, PowerShell and cmd. To use the endpoint from your own opencode config instead, copy the `providers` block from `state/opencode.json` into it.
 
 **Other apps** (Open WebUI, Continue, LibreChat, Chatbox, ...): add an "OpenAI-compatible" provider with the base URL, the key and the model name `ds41` or `ds41-max`. Listing models (`GET /v1/models`) is answered locally and never starts the GPU; only a real request does.
 

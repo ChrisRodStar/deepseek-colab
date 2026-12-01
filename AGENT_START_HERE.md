@@ -46,7 +46,7 @@ app --HTTP--> llm.py on 127.0.0.1:18080 --SSH tunnel (colab ssh --proxy-mode)-->
 2. Ask the user to run `python3 llm.py setup` in their terminal. It installs `google-colab-cli==0.7.5` via uv or pipx and starts the login.
 3. With their OK, run `python3 llm.py up`. Wait about 4 minutes; progress lines start with `vm`.
 4. Hand over the printed base URL and key, and configure their app:
-   - opencode: `python3 llm.py opencode [project folder]`, or merge the `provider` block of `state/opencode.json` into their config.
+   - opencode: `python3 llm.py opencode [project folder]`, or merge the `providers` block of `state/opencode.json` into their config.
    - OpenAI SDK, curl or any "OpenAI-compatible" provider: base URL `http://127.0.0.1:18080/v1`, key from `state/api_key`.
    - Models are `ds41` (effort 50) and `ds41-max` (effort max).
 5. Check it with `python3 llm.py ask "Hello!"`. Tell them: the GPU stops after 10 idle minutes and restarts on the next request (about 4 minutes); `down` stops it now.

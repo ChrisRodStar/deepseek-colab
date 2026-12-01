@@ -389,8 +389,8 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(c.llm('up', '--fast').returncode, 0)
         r = c.llm('opencode', '/some/project')
         self.assertEqual(r.stdout.strip(), 'config=%s args=/some/project' % os.path.join(c.state, 'opencode.json'))
-        cfg = json.loads(read(os.path.join(c.state, 'opencode.json')))['provider']['ds41']
-        self.assertEqual((cfg['options']['baseURL'], cfg['models']['ds41']['limit']['context']), ('http://127.0.0.1:%d/v1' % c.port, 131072))
+        cfg = json.loads(read(os.path.join(c.state, 'opencode.json')))['providers']['ds41']
+        self.assertEqual((cfg['settings']['baseURL'], cfg['models']['ds41']['limit']['context']), ('http://127.0.0.1:%d/v1' % c.port, 131072))
         self.assertEqual(c.llm('down').returncode, 0)
         c.wait(lambda: not procs_with(c.dir, '--detached'), 10)
         c.assert_all_stopped(self)
@@ -534,11 +534,13 @@ class UnitTests(unittest.TestCase):
         self.assertRegex(read(L.KEY_FILE), r'^sk-ds41-[0-9a-f]{48}\n$')
         self.assertEqual(os.stat(L.KEY_FILE).st_mode & 0o777, 0o600)
         self.assertTrue(os.path.exists(L.SSH_KEY))
-        cfg = json.loads(read(os.path.join(L.STATE, 'opencode.json')))['provider']['ds41']
-        self.assertEqual(cfg['options']['baseURL'], 'http://127.0.0.1:18080/v1')
-        self.assertEqual((cfg['options']['headerTimeout'], cfg['options']['chunkTimeout']), (1800000, 900000))
+        cfg = json.loads(read(os.path.join(L.STATE, 'opencode.json')))['providers']['ds41']
+        self.assertEqual(cfg['settings']['baseURL'], 'http://127.0.0.1:18080/v1')
+        self.assertEqual((cfg['settings']['headerTimeout'], cfg['settings']['chunkTimeout']), (1800000, 900000))
+        self.assertEqual(cfg['package'], '@opencode/ai/providers/openai-compatible')
         self.assertEqual(cfg['models']['ds41-max']['limit']['context'], 262144)
-        self.assertEqual(cfg['models']['ds41']['modalities']['input'], ['text', 'image'])
+        self.assertEqual(cfg['models']['ds41']['capabilities']['input'], ['text', 'image'])
+        self.assertEqual(cfg['models']['ds41']['compatibility']['reasoningField'], 'reasoning_content')
 
     def test_vm_files_in_sync(self):
         self.assertEqual(self.llm.missing_vm_files(), [])
