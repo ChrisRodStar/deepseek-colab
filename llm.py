@@ -8,7 +8,7 @@ import hmac, http.client, io, json, os, re, secrets, shlex, shutil, signal, sock
 import threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-USAGE = '''usage: python3 llm.py COMMAND [--fast]
+USAGE = '''usage: python3 llm.py COMMAND [--fast] [--wait MIN]
   up            set up on first use, start the GPU and print the endpoint (base URL, API key, models)
   down          stop the GPU and the local endpoint
   status        endpoint state, Colab balance and session
@@ -20,10 +20,11 @@ USAGE = '''usage: python3 llm.py COMMAND [--fast]
   setup         install and log in only, start nothing
   serve         run the endpoint in the foreground (Ctrl+C stops the GPU too)
   --fast        this run only: text only, 131K context, the faster layout (118.7 instead of 105.6 tok/s)
+  --wait MIN    with up or serve: when Colab's G4 pool is full, keep asking for a machine for up to MIN minutes
 env: LLM_PORT (18080) LLM_IDLE_MIN (10) LLM_MAX_HOURS (6) LLM_MIN_BALANCE (5) LLM_IMAGES (0|1) LLM_CONTEXT (4096-262144)
-     LLM_PROFILE (default|fast presets) LLM_BIND (127.0.0.1)
+     LLM_PROFILE (default|fast presets) LLM_BIND (127.0.0.1) LLM_WAIT_MIN (0)
      HF_TOKEN (optional Hugging Face token for the downloads) LLM_YES=1 (answer yes to install prompts) LLM_BOOT_ENV ("K=V ...")
-     LLM_SESSION LLM_COLAB LLM_STATE LLM_VM_DIR; tests: LLM_SSH_CMD LLM_TUNNEL_PORT LLM_POLL_S'''
+     LLM_SESSION LLM_COLAB LLM_STATE LLM_VM_DIR; tests: LLM_SSH_CMD LLM_TUNNEL_PORT LLM_POLL_S LLM_WAIT_GAP'''
 
 IS_WIN = os.name == 'nt'
 ROOT = os.path.dirname(os.path.realpath(__file__))
@@ -56,6 +57,8 @@ MIN_BALANCE = float(os.environ.get('LLM_MIN_BALANCE', '5'))
 TUNNEL_PORT = int(os.environ.get('LLM_TUNNEL_PORT', '0'))
 POLL_S = float(os.environ.get('LLM_POLL_S', '15'))
 HEALTH_S = min(1.0, POLL_S)
+WAIT_MIN = float(os.environ.get('LLM_WAIT_MIN') or 0)  # --wait: how long to keep asking Colab for a G4 while its pool is full
+WAIT_GAP = float(os.environ.get('LLM_WAIT_GAP') or 120)  # seconds between those tries (tests shorten it)
 BOOT_TIMEOUT, FAIL_COOLDOWN, KEEPALIVE_S, MAX_BODY, UPSTREAM_TIMEOUT = 1500, 60, 5, 64 << 20, 3600
 COLAB_CLI = 'google-colab-cli==0.7.5'
 G4_CU_PER_HOUR = 8.9
@@ -334,6 +337,32 @@ def usage():
 def session_alive(name=NAME):
     rc, out = colab(['sessions'], 90)
     return ('[%s]' % name) in out
+
+
+# A failed `colab new` says either that the G4 pool is out of machines (an HTTP 503 from the assign endpoint, which is
+# temporary and costs nothing) or that this account may not have one (a plan, quota or login problem). The two need
+# different answers, so the raw output is classified before it becomes an error message.
+BUSY_RE = re.compile(r'Service Unavailable|temporarily unavailable|\b50[234]\b|RESOURCE_EXHAUSTED|Too Many Requests|\b429\b', re.I)
+PLAN_RE = re.compile(r'compute unit|quota|permission|not entitled|upgrade|Colab Pro|subscription|\b40[123]\b', re.I)
+
+
+def no_gpu_reason(out):
+    """'busy' when Colab's G4 pool is full (temporary), 'plan' when the account or plan is the problem, else 'unknown'."""
+    if PLAN_RE.search(out or '') and not BUSY_RE.search(out or ''):
+        return 'plan'
+    return 'busy' if BUSY_RE.search(out or '') else 'unknown'
+
+
+def no_gpu_message(out, wait_min=0.0):
+    why, tail = no_gpu_reason(out), (out or '').strip()[-200:]
+    if why == 'busy':
+        msg = 'Colab has no G4 GPU free right now (the allocator answered HTTP 503); nothing was charged.'
+        if wait_min:
+            return msg + ' The G4 pool was still full after %s; try again later.' % minutes(wait_min)
+        return msg + ' This is capacity, not your plan or your balance: retry in 15-30 minutes, or queue with: %s up --wait 30' % cli()
+    if why == 'plan':
+        return 'your Colab plan cannot start a G4 GPU (compute units, entitlement or login): ' + tail
+    return 'no G4 GPU from Colab: ' + (tail or 'the allocator gave no reason')
 
 
 def vm_timeline():
@@ -710,6 +739,7 @@ class Manager:
         self.tunnel, self.port, self.tunnel_ok, self.repairing = None, None, False, False
         self.sess, self.closing, self.last_retry = None, False, 0.0
         self.tlock, self.no_tunnel, self.last_stop = threading.Lock(), False, None
+        self.wait_s, self.detail = None, None  # --wait budget in minutes (None: use WAIT_MIN) and the current line while waiting
 
     def ready(self):
         return self.state == 'ready' and self.tunnel_ok
@@ -774,6 +804,7 @@ class Manager:
     def _begin(self, new):
         self.attempt += 1
         self.state, self.steps, self.stop_reason, self.no_tunnel, self.begun = 'starting', [], None, False, time.time()
+        self.detail = None
         threading.Thread(target=self._run_start, args=(self.attempt, new), daemon=True).start()
 
     def _check_stop(self):
@@ -840,6 +871,8 @@ class Manager:
     def activity(self):
         """What the start is doing now, derived from the steps done so far."""
         done = {key for key, at, label in self.steps}
+        if 'allocated' not in done and self.detail:
+            return self.detail
         if 'allocated' not in done:
             return 'allocating a G4 GPU'
         if 'uploaded' not in done:
@@ -874,6 +907,41 @@ class Manager:
             self._await_ready(s, adopted=False)
         return True
 
+    def _allocate(self):
+        """Creates the G4 session; with a --wait budget it keeps asking while Colab's pool is full instead of giving up."""
+        wait = max(0.0, self.wait_s if self.wait_s is not None else WAIT_MIN) * 60
+        start = time.time()
+        deadline = start + wait if wait else None
+        gap, attempt, out = max(1.0, WAIT_GAP), 0, ''
+        while True:
+            attempt += 1
+            rc, out = colab(['new', '-s', NAME, '--gpu', 'G4'], 300)
+            if rc == 0 and 'READY' in out:
+                self.detail = None
+                return
+            log('allocation attempt %d failed: %s' % (attempt, out.strip()[-300:]))
+            self._check_stop()
+            if no_gpu_reason(out) == 'plan':
+                break  # a plan or login problem: waiting for machines will not fix it
+            if deadline is None:
+                if attempt >= 2:
+                    break  # no --wait: two quick tries, as before
+                continue
+            if time.time() + gap >= deadline:
+                break
+            self._pause(gap, 'the G4 pool is full')
+            gap = min(300.0, gap * 1.5)
+        raise StartError(no_gpu_message(out, (time.time() - start) / 60.0 if deadline else 0.0))
+
+    def _pause(self, secs, label):
+        """Sleeps between allocation attempts in one-second slices, so down, Ctrl+C and the hard stop still work."""
+        end = time.time() + secs
+        while time.time() < end:
+            self._check_stop()
+            self.detail = '%s, next try in %s' % (label, mmss(end - time.time()))
+            time.sleep(min(1.0, max(0.05, end - time.time())))
+        self.detail = label
+
     def _launch(self):
         envs = boot_env()
         try:
@@ -899,14 +967,7 @@ class Manager:
         save_session(s)
         self.sess = s
         log('up: %s, balance %.2f CU, hard stop after %.1f h, idle stop after %.1f min' % (describe(*choice()), bal, MAX_HOURS, IDLE_MIN))
-        for attempt in range(2):
-            rc, out = colab(['new', '-s', NAME, '--gpu', 'G4'], 300)
-            if rc == 0 and 'READY' in out:
-                break
-            log('allocation attempt %d failed: %s' % (attempt + 1, out.strip()[-300:]))
-            self._check_stop()
-        else:
-            raise StartError('no G4 GPU from Colab (none free, or the plan has no compute units for it): ' + out.strip()[-200:])
+        self._allocate()
         self._stage(s, 'allocated', t0)
         log('G4 allocated after %.0f s' % s['stages']['allocated'])
         self.steps.append(('allocated', time.time(), 'G4 GPU allocated'))
@@ -1345,6 +1406,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == '/_llm/up':
                 # protocol for cmd_up: "step SECONDS LABEL", "wait SECONDS ACTIVITY", then "READY SECONDS" or "FAILED MESSAGE"
+                try:
+                    opts = json.loads(body or b'{}')
+                except ValueError:
+                    opts = {}
+                if isinstance(opts.get('wait'), (int, float)):
+                    with mgr.cond:
+                        mgr.wait_s = max(0.0, float(opts['wait']))  # --wait: how long this start may queue for a G4
                 with mgr.cond:
                     joined = mgr.state == 'starting'
                     t0, sent = (mgr.begun if joined else time.time()), [0 if joined else len(mgr.steps)]
@@ -1761,8 +1829,9 @@ def cmd_up():
                 sys.exit('The local endpoint did not start: %s' % (_read(os.path.join(STATE, 'serve.out')) or b'').decode('utf-8', 'replace'))
             time.sleep(0.3)
             held = serve_running()
-    conn, r = control_call(held['port'], '/_llm/up', {}, 120)
-    kind, rest = follow(r, paint('Starting a Colab G4 GPU', 'bold') + paint(' · about 4 minutes', 'dim'))
+    conn, r = control_call(held['port'], '/_llm/up', {'wait': WAIT_MIN}, 120)
+    kind, rest = follow(r, paint('Starting a Colab G4 GPU', 'bold') + paint(' · about 4 minutes' + (
+        '' if WAIT_MIN <= 0 else ', waiting up to %s for a free machine' % minutes(WAIT_MIN)), 'dim'))
     conn.close()
     if kind != 'READY':
         print(paint('Start failed: ' + (rest or 'the local endpoint closed the connection'), 'red'))
@@ -1920,12 +1989,21 @@ def cmd_opencode(args):
 
 
 def main():
+    global WAIT_MIN
     args = sys.argv[1:]
     cmd = args[0] if args else 'help'
     if sys.stdout is not None and hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(errors='replace')
     if '--fast' in args and cmd not in ('ask', 'opencode'):
         os.environ['LLM_PROFILE'] = CHILD_ENV['LLM_PROFILE'] = 'fast'
+    for i, a in enumerate(args):
+        raw = a.split('=', 1)[1] if a.startswith('--wait=') else (args[i + 1] if a == '--wait' and i + 1 < len(args) else None)
+        if raw is not None:
+            try:
+                WAIT_MIN = max(0.0, float(raw))
+            except ValueError:
+                sys.exit('--wait takes minutes, for example: %s up --wait 30' % cli())
+            os.environ['LLM_WAIT_MIN'] = CHILD_ENV['LLM_WAIT_MIN'] = str(WAIT_MIN)
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     init_console()
     commands = {'up': cmd_up, 'down': lambda: cmd_down('--all' in args), 'status': cmd_status, 'logs': cmd_logs, 'setup': cmd_setup,

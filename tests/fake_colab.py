@@ -70,6 +70,15 @@ def main():
         for n in s:
             print('[%s] fake-endpoint-%s | Hardware: NVIDIA G4 | Shape: Standard | Variant: GPU' % (n, n))
     elif cmd == 'new':
+        busy = int(os.environ.get('FAKE_NEW_BUSY', '0') or 0)
+        if busy:
+            path = os.path.join(D, 'busy')
+            n = (int(open(path).read() or 0) if os.path.exists(path) else 0) + 1
+            open(path, 'w').write(str(n))
+            if n <= busy:
+                print('ColabRequestError: Failed to issue request POST '
+                      'https://colab.research.google.com/tun/m/assign?nbh=fake&variant=GPU&accelerator=G4: Service Unavailable')
+                return 1
         if name in s:
             print('[colab] Session %s already exists.' % name)
             return 1

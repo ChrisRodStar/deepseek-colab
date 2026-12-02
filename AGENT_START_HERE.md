@@ -20,6 +20,7 @@ app --HTTP--> llm.py on 127.0.0.1:18080 --SSH tunnel (colab ssh --proxy-mode)-->
 | --- | --- | --- |
 | `python3 llm.py setup` | installs the CLI (asks), Google login, keys, `state/opencode.json` | no |
 | `python3 llm.py up [--fast]` | setup if needed, starts the GPU, prints base URL, API key, models; in a human terminal it then stays in a live view until Ctrl+C | **yes, about 9 compute units per hour until stopped** |
+| `python3 llm.py up --wait 30` | the same start, but when Colab's G4 pool is full it keeps asking for a machine for up to 30 minutes; waiting costs nothing | **yes, once the GPU is allocated** |
 | `python3 llm.py status` | endpoint state, Colab balance, session, base URL and key | no |
 | `python3 llm.py watch` | live view for a human terminal (countdown to the auto-stop, cost so far) | no |
 | `python3 llm.py settings` | asks for the saved defaults (image input, context, effort, idle stop, hard stop, uncensored) | no |
@@ -57,7 +58,8 @@ Start with `python3 llm.py status`, then `python3 llm.py logs`. The VM timeline 
 
 | Symptom | Likely cause | What to do |
 | --- | --- | --- |
-| `no G4 GPU from Colab` | no free G4, or no compute units | retry in a few minutes; check the balance |
+| `Colab has no G4 GPU free right now` | Colab's G4 pool is full right now (HTTP 503 from the allocator); this is capacity, not the plan or balance, and nothing was charged | retry in 15-30 minutes, or queue: `python3 llm.py up --wait 30` |
+| `your Colab plan cannot start a G4 GPU` | plan, compute units or an expired login; retrying will not help | `status` for the balance; if the login expired, the user runs `setup` |
 | `cannot read your balance` | Colab login expired | user runs `python3 llm.py setup` |
 | `llama.cpp build FAILED` | build error on the VM | `logs`; retry `up` once; if it repeats, report it with the log |
 | `backbone FAILED`, `engram FAILED`, `draft FAILED` | Hugging Face download failed or was rate-limited | retry; if it repeats, set `HF_TOKEN` to the user's token |
@@ -67,7 +69,7 @@ Start with `python3 llm.py status`, then `python3 llm.py logs`. The VM timeline 
 | port in use | another program on 18080 | `LLM_PORT=18081` |
 | endpoint dead but the VM may still run | crash or reboot of the user's computer | `python3 llm.py down`; it adopts and stops the session |
 
-Settings are environment variables (`LLM_IDLE_MIN`, `LLM_MAX_HOURS`, `LLM_PORT`, `LLM_IMAGES`, `LLM_CONTEXT`, `LLM_PROFILE`, `LLM_BIND`, `HF_TOKEN`, `UNCENSOR`, `DRAFT`, `LLM_MIN_BALANCE`). The full table is in `SETUP.md`. They take effect when the background endpoint starts, so run `down` first.
+Settings are environment variables (`LLM_IDLE_MIN`, `LLM_MAX_HOURS`, `LLM_PORT`, `LLM_IMAGES`, `LLM_CONTEXT`, `LLM_PROFILE`, `LLM_BIND`, `HF_TOKEN`, `UNCENSOR`, `DRAFT`, `LLM_MIN_BALANCE`, `LLM_WAIT_MIN`). The full table is in `SETUP.md`. They take effect when the background endpoint starts, so run `down` first.
 
 ## Facts you can quote
 

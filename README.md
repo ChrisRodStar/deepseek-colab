@@ -19,7 +19,7 @@ git clone https://github.com/leonxger/deepseek-colab.git deepseek-colab && cd de
 python3 llm.py up
 ```
 
-The first run offers to install Google's Colab CLI, walks you through the Google login and asks for a few defaults (image input, context size, reasoning effort, idle stop; Enter keeps each one). Then it starts a G4 GPU and shows each step until your endpoint is ready:
+The first run offers to install Google's Colab CLI, walks you through the Google login and asks for a few defaults (image input, context size, reasoning effort, idle stop; Enter keeps each one). Then it starts a G4 GPU and shows each step until your endpoint is ready. A normal start looks like this:
 
 ```text
 Starting a Colab G4 GPU · about 4 minutes
@@ -48,6 +48,8 @@ Starting a Colab G4 GPU · about 4 minutes
 
   ● GPU running   idle 2:13 · stops in 7:47   ran 6:31 · about 0.97 compute units
 ```
+
+If Colab's G4 pool is full at that moment, `up` stops with `Colab has no G4 GPU free right now` and charges nothing; retry in 15-30 minutes, or run `python3 llm.py up --wait 30` to keep asking for a free machine for up to 30 minutes.
 
 The last line stays live: GPU on or off, the countdown to the automatic stop, the cost so far. Paste the base URL and key into any OpenAI-compatible app: Open WebUI, the OpenAI SDKs, curl. `python3 llm.py opencode` starts opencode already connected, in any shell. After 10 minutes without requests the GPU stops by itself, and the next request starts it again. `python3 llm.py down` stops everything right away.
 

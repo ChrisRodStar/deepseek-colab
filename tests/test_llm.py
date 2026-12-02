@@ -307,6 +307,31 @@ class ProxyTests(unittest.TestCase):
         env = json.loads(read(c.res('boot_check.json')))['env']
         self.assertEqual((env['FAKE_MODE'], env['X_EXTRA'], env['CTX'], env['UBATCH']), ('fail', '1', '524288', '2048'))
 
+    def test_03b_busy_pool_message_and_wait(self):
+        # a full G4 pool answers 503: the error must say so, blame neither the plan nor the balance, and never wait on a plan error
+        c = Case(self, FAKE_NEW_BUSY='2')
+        c.serve()
+        r = c.llm('up')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('no G4 GPU free right now', r.stdout)
+        self.assertIn('nothing was charged', r.stdout)
+        self.assertIn('up --wait 30', r.stdout)
+        self.assertNotIn('no G4 GPU from Colab (none free', r.stdout)
+        self.assertEqual(len(c.calls('new')), 2)
+        self.assertEqual(c.sessions(), {})
+        self.assertEqual(c.req().status, 503)
+        # with --wait the allocator is asked again until a machine frees up, and the wait is visible in the live line
+        c = Case(self, FAKE_NEW_BUSY='2', FAKE_BOOT_S='1.5')
+        c.env['LLM_WAIT_GAP'] = '1'
+        r = c.llm('up', '--wait', '1', timeout=90)
+        self.assertIn('waiting up to 1 minute for a free machine', r.stdout)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('Ready after', r.stdout)
+        self.assertGreaterEqual(len(c.calls('new')), 3)
+        self.assertEqual(c.req().status, 200)
+        self.assertEqual(c.llm('down').returncode, 0)
+        c.assert_all_stopped(self)
+
     def test_04_idle_stop_and_restart(self):
         c = Case(self, LLM_IDLE_MIN='0.05')
         c.serve()

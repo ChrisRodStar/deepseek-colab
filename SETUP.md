@@ -53,6 +53,7 @@ From then on, `up` shows your settings in one line: Enter starts, `c` changes th
 | --- | --- |
 | `python3 llm.py up` | Set up if needed, start the GPU, wait until it serves, print base URL, API key and models, then show the live status (Ctrl+C closes the view). The endpoint keeps running in the background. |
 | `python3 llm.py up --fast` | Same, for this run text only with 131K context: the faster layout, about 12% faster decode. |
+| `python3 llm.py up --wait 30` | Same, but when Colab's G4 pool is full it keeps asking for a machine for up to 30 minutes instead of failing after two tries. Nothing is charged while it waits. |
 | `python3 llm.py down` | Stop the GPU and the background endpoint. |
 | `python3 llm.py status` | Endpoint state, Colab balance and session, base URL and key. |
 | `python3 llm.py watch` | The live status again: GPU running or off, countdown to the automatic stop, cost so far. |
@@ -69,7 +70,7 @@ To switch image input or context, run `down`, then `up` (or `up --fast`).
 
 About 4 minutes from the command to the first answer:
 
-1. Colab allocates a G4 VM (a few seconds when one is free).
+1. Colab allocates a G4 VM (a few seconds when one is free). If the pool is full, the allocator answers HTTP 503 and nothing is charged; retry later, or queue with `up --wait 30`.
 2. `llm.py` uploads `vm/` and your API key, and starts `vm/boot.sh` there.
 3. In parallel, the VM downloads the model from Hugging Face (138 GB of weights, 8 GB draft model, 1 GB image encoder, at about 3.5 GB/s), fetches AtomicChat's 82 uncensored tensors, and builds llama.cpp with the patches in `vm/patches/`.
 4. The server loads. Weights already copied to the GPU are freed from RAM, the cold experts are pinned for fast copies, and the 110.6 GB Engram table streams in.
@@ -141,6 +142,7 @@ Without a terminal (scripts, agents) nothing is asked and the saved values or de
 | `UNCENSOR` | saved | `0` serves ISTA-DASLab's original (censored) tensors |
 | `DRAFT` | 1 | `0` turns off the draft model (slower) |
 | `LLM_YES` | unset | `1` answers yes to the install question and skips the settings questions |
+| `LLM_WAIT_MIN` | 0 | with `up`/`serve`: minutes to keep asking Colab for a G4 while its pool is full (same as `--wait`) |
 | `LLM_SESSION` | llm-ds41 | Colab session name |
 
 ## Costs and safety nets
@@ -156,7 +158,8 @@ Without a terminal (scripts, agents) nothing is asked and the saved values or de
 
 | You see | Why | Fix |
 | --- | --- | --- |
-| `no G4 GPU from Colab` | no G4 free right now, or the plan has no compute units | wait a few minutes and retry; check the balance with `status` |
+| `Colab has no G4 GPU free right now` | Colab's G4 pool is full right now (the allocator answers HTTP 503); nothing is charged | retry in 15-30 minutes, or queue for a machine: `python3 llm.py up --wait 30` |
+| `your Colab plan cannot start a G4 GPU` | the plan, its compute units or the login is the problem, so retrying will not help | check the balance and plan: `python3 llm.py status`; if the login expired, `setup` |
 | `the Colab CLI cannot read your balance` | Google login expired | `python3 llm.py setup` |
 | `boot failed on VM: ... FAILED` | a download or the build failed on the VM | `python3 llm.py logs` shows the step; `up` again usually works |
 | `GUARD: ... RAM available` | the VM ran short of RAM while loading | `up` again; if it repeats, use `--fast` |
