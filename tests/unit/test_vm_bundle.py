@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from deepseek_colab import vm_bundle
+from deepseek_colab import config, vm_bundle
 from deepseek_colab.errors import StartError
 
 
@@ -17,6 +17,7 @@ class VmBundleTests(unittest.TestCase):
         self.directory = Path(temp.name)
         self.addCleanup(temp.cleanup)
         self.use_patch(patch.dict(os.environ, {}, clear=True))
+        self.use_patch(patch.dict(config.SETTINGS, config.DEFAULTS, clear=True))
         key = self.directory / 'api_key'
         key.write_text('sk-test-key\n')
         self.use_patch(patch.object(vm_bundle, 'KEY_FILE', key))
