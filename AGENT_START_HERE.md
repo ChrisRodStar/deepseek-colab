@@ -44,7 +44,7 @@ app --HTTP--> llm.py on 127.0.0.1:18080 --SSH tunnel (colab ssh --proxy-mode)-->
 ## Helping a user from zero
 
 1. Check the prerequisites: `python3 --version` (3.9+; on Windows `python --version`), `ssh -V`.
-2. Ask the user to run `python3 llm.py setup` in their terminal. It installs `google-colab-cli==0.7.5` via uv or pipx and starts the login.
+2. Ask the user to run `python3 llm.py setup` in their terminal. It installs `google-colab-cli==0.8.0` via uv or pipx (and applies a one-line fix for a Colab SSH 403 bug, #320) and starts the login.
 3. With their OK, run `python3 llm.py up`. Wait about 4 minutes; progress lines start with `vm`.
 4. Hand over the printed base URL and key, and configure their app:
    - opencode: `python3 llm.py opencode [project folder]`, or merge the `providers` block of `state/opencode.json` into their config.
@@ -61,10 +61,11 @@ Start with `python3 llm.py status`, then `python3 llm.py logs`. The VM timeline 
 | `Colab has no G4 GPU free right now` | Colab's G4 pool is full right now (HTTP 503 from the allocator); this is capacity, not the plan or balance, and nothing was charged | retry in 15-30 minutes, or queue: `python3 llm.py up --wait 30` |
 | `your Colab plan cannot start a G4 GPU` | plan, compute units or an expired login; retrying will not help | `status` for the balance; if the login expired, the user runs `setup` |
 | `cannot read your balance` | Colab login expired | user runs `python3 llm.py setup` |
-| `llama.cpp build FAILED` | build error on the VM | `logs`; retry `up` once; if it repeats, report it with the log |
+| `llama.cpp build FAILED: <reason>` | build error on the VM; the reason (`clone`, `commit mismatch`, `patch <name>`, `cmake`, or `make`) is now appended to the line | `logs` shows the build logs; retry `up` once (the clone is retried automatically); if it repeats, report the `FAILED:` reason |
 | `backbone FAILED`, `engram FAILED`, `draft FAILED` | Hugging Face download failed or was rate-limited | retry; if it repeats, set `HF_TOKEN` to the user's token |
 | `GUARD: ... MiB RAM available` | VM RAM ran short while loading | retry; then `up --fast` |
 | `boot did not finish` | stuck boot | `down`, then `up` |
+| `Colab refused the SSH tunnel with HTTP 403`, or `tunnel kept failing or the VM disappeared during boot` | since 2026-12-02 Colab's runtime rejects the `colab ssh` WebSocket upgrade when it carries an `Origin` header (google-colab-cli #320); `colab exec` still works, so the VM itself is fine. `llm.py` auto-applies the one-line `suppress_origin` fix (PR #325) to the installed CLI on `setup` and every start | run `python3 llm.py setup` to re-apply, then `up`; if it still 403s, `uv tool upgrade google-colab-cli` once a release with #325 ships |
 | `401`, `403` | wrong key, or the app uses a host other than 127.0.0.1 or localhost | fix the app's base URL and key |
 | port in use | another program on 18080 | `LLM_PORT=18081` |
 | endpoint dead but the VM may still run | crash or reboot of the user's computer | `python3 llm.py down`; it adopts and stops the session |

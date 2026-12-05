@@ -14,7 +14,11 @@ ENGRAM=DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf
 DRAFT_SHA=6ba6ac1b331c540691a209e7fc97dec2a24e295acb1e755c84c7d24a4373927a
 M=/mnt/ram/m; R=/content/res; V=/content/vm
 mkdir -p $R /mnt/ram /content/model /content/llama
-rm -f $R/resident.txt $R/READY
+# a resume re-runs this script on the same box: keep the old timeline for the record but start a fresh one, so a
+# FAILED line from the previous attempt is not mistaken for this attempt's failure. READY is kept, so the final
+# wait returns at once when the previous boot had already finished.
+[ -f $R/timeline.txt ] && mv -f $R/timeline.txt $R/timeline.prev.txt
+[ -f $R/READY ] || rm -f $R/resident.txt
 T0=$(date +%s)
 st() { echo "$(( $(date +%s) - T0 ))s $(date +%T) $*" >> $R/timeline.txt; }
 seen() { grep -qE "$1" $R/timeline.txt; }
@@ -24,14 +28,15 @@ mountpoint -q /mnt/ram || mount -t tmpfs -o size=$(( $(awk '/MemTotal/ {print $2
 mkdir -p $M
 
 fetch() {  # $1 = backbone|engram|draft
+  seen "$1 fetched" && return 0  # a resume keeps the weights already on the RAM disk
   python3 $V/jobs.py $1 $M $R/j_$1.json >> $R/fetch.log 2>&1 && python3 $V/pfetch.py $R/j_$1.json --workers $WORKERS --chunk-mb 64 --tag $1 --log $R/fetch.log
 }
 
-{ bash $V/build.sh > $R/llama.log 2>&1 && st "llama.cpp built" || st "llama.cpp build FAILED"; } &
-[ "$UNCENSOR" = 1 ] && { python3 -I $V/mkpatch.py /content/patch > $R/patch.log 2>&1 && st "uncensor patch fetched" || st "uncensor patch FAILED"; } &
-[ "$MMPROJ" = 1 ] && { MMPROJ_FETCH_ONLY=1 timeout 300 bash $V/serve.sh > $R/mmproj.log 2>&1 && st "image encoder fetched" || st "image encoder FAILED"; } &
-{ fetch backbone && st "backbone fetched" || st "backbone FAILED"; } &
-[ "$DRAFT" = 1 ] && { fetch draft && sha256sum $M/dspark.gguf | grep -q "^$DRAFT_SHA" && st "draft fetched" || st "draft FAILED"; } &
+{ seen "llama.cpp built" || { bash $V/build.sh > $R/llama.log 2>&1 && st "llama.cpp built" || st "llama.cpp build FAILED: $(tail -1 $R/build.txt 2>/dev/null | cut -c1-240)"; }; } &
+[ "$UNCENSOR" = 1 ] && { seen "uncensor patch fetched" || { python3 -I $V/mkpatch.py /content/patch > $R/patch.log 2>&1 && st "uncensor patch fetched" || st "uncensor patch FAILED"; }; } &
+[ "$MMPROJ" = 1 ] && { seen "image encoder fetched" || { MMPROJ_FETCH_ONLY=1 timeout 300 bash $V/serve.sh > $R/mmproj.log 2>&1 && st "image encoder fetched" || st "image encoder FAILED"; }; } &
+{ seen "backbone fetched" || { fetch backbone && st "backbone fetched" || st "backbone FAILED"; }; } &
+[ "$DRAFT" = 1 ] && { seen "draft fetched" || { fetch draft && sha256sum $M/dspark.gguf | grep -q "^$DRAFT_SHA" && st "draft fetched" || st "draft FAILED"; }; } &
 wait
 seen FAILED && { st "fetch FAILED, stopping"; exit 1; }
 ( for k in $(seq 1 900); do [ -f $R/READY ] && exit 0; a=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
@@ -78,3 +83,23 @@ curl -sf -H "$(hdr)" http://127.0.0.1:$PORT/v1/chat/completions -H "Content-Type
 setsid nohup python3 $V/gate.py 18080 $PORT > $R/gate.log 2>&1 < /dev/null &
 for k in $(seq 1 50); do grep -q "gate open" $R/gate.log 2>/dev/null && break; sleep 0.1; done
 grep -q "gate open" $R/gate.log && st "gate open 18080" || st "gate FAILED"
+
+# Start Open WebUI connected to llama.cpp (port 18080 -> 18081)
+if command -v docker >/dev/null 2>&1; then
+  st "starting Open WebUI"
+  docker run -d --name open-webui \
+    --network host \
+    --restart unless-stopped \
+    -e OLLAMA_BASE_URL=http://127.0.0.1:18080/v1 \
+    -e OLLAMA_API_KEY="$(cat /content/secrets/key)" \
+    -e WEBUI_SECRET_KEY="$(openssl rand -hex 32)" \
+    -v open-webui:/app/backend/data \
+    ghcr.io/open-webui/open-webui:main > $R/openwebui.log 2>&1 &
+  for k in $(seq 1 60); do
+    curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1 && { st "Open WebUI ready on 8080"; break; }
+    sleep 1
+  done
+  curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1 && st "Open WebUI healthy" || st "Open WebUI failed to start"
+else
+  st "Docker not available, skipping Open WebUI"
+fi

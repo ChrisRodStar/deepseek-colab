@@ -7,7 +7,7 @@ Everything beyond the quick start: each platform, the commands, connecting apps,
 - **Google AI Pro or Colab Pro.** Google AI Pro includes 200 Colab compute units every month, Colab Pro 100. The script uses Colab's G4 GPU (96 GB of VRAM, 190 GB of RAM) at about 9 units per hour, so that is about 22 or 11 GPU hours a month. Pay-as-you-go units work too.
 - **Python 3.9 or newer.** `llm.py` uses only the standard library.
 - **An OpenSSH client** (`ssh`, `ssh-keygen`). It's built into macOS, Windows 10/11 and most Linux desktops.
-- **Google's Colab CLI** (`google-colab-cli` 0.7.5). `llm.py` offers to install it on the first run, using [uv](https://docs.astral.sh/uv/) or pipx.
+- **Google's Colab CLI** (`google-colab-cli` 0.8.0). `llm.py` offers to install it on the first run, using [uv](https://docs.astral.sh/uv/) or pipx. On start it also applies a one-line fix for a Colab-side SSH bug (see the last troubleshooting row).
 
 Nothing heavy runs on your machine. The model, the downloads and the build all happen on the Colab VM.
 
@@ -40,7 +40,7 @@ Use `python3` or `py -3` instead of `python` if that is how your Python is calle
 `python3 llm.py up` does this, once:
 
 1. Checks for `ssh` and `ssh-keygen`.
-2. Offers to install the Colab CLI (`uv tool install google-colab-cli==0.7.5`, installing uv first if needed). Answer `y`, or set `LLM_YES=1` to skip the question.
+2. Offers to install the Colab CLI (`uv tool install google-colab-cli==0.8.0`, installing uv first if needed). Answer `y`, or set `LLM_YES=1` to skip the question.
 3. Starts the Google login. Open the printed link, sign in with the account that holds your Colab plan, and paste the code back into the terminal. The token is cached in `~/.config/colab-cli/`.
 4. Creates `state/api_key` (your endpoint's key), `state/id_ed25519` (the key for the SSH tunnel to the VM) and `state/opencode.json`.
 5. Asks for your defaults (see [Settings](#settings)). Enter keeps the suggested value.
@@ -169,6 +169,7 @@ Without a terminal (scripts, agents) nothing is asked and the saved values or de
 | first request waits ~4 minutes | the GPU is starting | normal; later requests are fast |
 | `The endpoint runs with ...` | changing image input or context while running | `python3 llm.py down`, then `up` |
 | `The endpoint is not running` (from `ask` or `opencode`) | nothing started yet, or it was stopped | `python3 llm.py up` |
+| `Colab refused the SSH tunnel with HTTP 403` (or `tunnel kept failing`) | since 2026-12-02 Colab rejects the `colab ssh` WebSocket upgrade when it sends an `Origin` header (google-colab-cli #320); `llm.py` auto-applies the `suppress_origin` fix, but a manual install may need it | `python3 llm.py setup` (re-applies the fix), then `up`; if it persists, `uv tool upgrade google-colab-cli` once a release with PR #325 is out |
 
 The full local log is `state/llm.log`. Keys and tokens are redacted there.
 

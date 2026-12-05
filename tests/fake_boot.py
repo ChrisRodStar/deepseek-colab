@@ -30,8 +30,8 @@ def main():
         json.dump(check, f)
     st('boot start fake mode=%s' % MODE)
     time.sleep(BOOT_S / 2)
-    if MODE == 'fail':
-        st('backbone FAILED')
+    if MODE.startswith('fail'):
+        st('%s FAILED' % ('build' if MODE == 'failonce' else 'backbone'))
         st('fetch FAILED, stopping')
         return 1
     st('backbone fetched')

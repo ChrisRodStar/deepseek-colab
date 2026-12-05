@@ -4,7 +4,7 @@ import sys
 
 if sys.version_info < (3, 9):
     sys.exit('llm.py needs Python 3.9 or newer (this is %d.%d)' % sys.version_info[:2])
-import hmac, http.client, io, json, os, re, secrets, shlex, shutil, signal, socket, socketserver, subprocess, tarfile
+import glob, hmac, http.client, io, json, os, re, secrets, shlex, shutil, signal, socket, socketserver, subprocess, tarfile
 import threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,14 +22,15 @@ USAGE = '''usage: python3 llm.py COMMAND [--fast] [--wait MIN]
   --fast        this run only: text only, 131K context, the faster layout (118.7 instead of 105.6 tok/s)
   --wait MIN    with up or serve: when Colab's G4 pool is full, keep asking for a machine for up to MIN minutes
 env: LLM_PORT (18080) LLM_IDLE_MIN (10) LLM_MAX_HOURS (6) LLM_MIN_BALANCE (5) LLM_IMAGES (0|1) LLM_CONTEXT (4096-262144)
-     LLM_PROFILE (default|fast presets) LLM_BIND (127.0.0.1) LLM_WAIT_MIN (0)
-     HF_TOKEN (optional Hugging Face token for the downloads) LLM_YES=1 (answer yes to install prompts) LLM_BOOT_ENV ("K=V ...")
+     LLM_PROFILE (default|fast presets) LLM_BIND (127.0.0.1) LLM_WAIT_MIN (0) LLM_RESUME_TRIES (3)
+     HF_TOKEN (optional Hugging Face token for the downloads; or state/hf_token) LLM_YES=1 (answer yes to install prompts) LLM_BOOT_ENV ("K=V ...")
      LLM_SESSION LLM_COLAB LLM_STATE LLM_VM_DIR; tests: LLM_SSH_CMD LLM_TUNNEL_PORT LLM_POLL_S LLM_WAIT_GAP'''
 
 IS_WIN = os.name == 'nt'
 ROOT = os.path.dirname(os.path.realpath(__file__))
 STATE = os.path.abspath(os.environ.get('LLM_STATE') or os.path.join(ROOT, 'state'))
 KEY_FILE, SSH_KEY = os.path.join(STATE, 'api_key'), os.path.join(STATE, 'id_ed25519')
+HF_TOKEN_FILE = os.path.join(STATE, 'hf_token')
 SESSION, LOCK, LOG = (os.path.join(STATE, f) for f in ('session.json', 'serve.lock', 'llm.log'))
 SETTINGS_FILE = os.path.join(STATE, 'settings.json')
 VM_DIR = os.path.abspath(os.environ.get('LLM_VM_DIR') or os.path.join(ROOT, 'vm'))
@@ -59,8 +60,9 @@ POLL_S = float(os.environ.get('LLM_POLL_S', '15'))
 HEALTH_S = min(1.0, POLL_S)
 WAIT_MIN = float(os.environ.get('LLM_WAIT_MIN') or 0)  # --wait: how long to keep asking Colab for a G4 while its pool is full
 WAIT_GAP = float(os.environ.get('LLM_WAIT_GAP') or 120)  # seconds between those tries (tests shorten it)
+RESUME_TRIES = max(1, int(os.environ.get('LLM_RESUME_TRIES') or 3))  # re-runs of `up` that adopt the same G4 after a failed boot
 BOOT_TIMEOUT, FAIL_COOLDOWN, KEEPALIVE_S, MAX_BODY, UPSTREAM_TIMEOUT = 1500, 60, 5, 64 << 20, 3600
-COLAB_CLI = 'google-colab-cli==0.7.5'
+COLAB_CLI = 'google-colab-cli==0.8.0'
 G4_CU_PER_HOUR = 8.9
 # the two GPU memory layouts measured on the G4: 'default' fits images and 262K per request, 'fast' text only up to 131K
 LAYOUTS = {'default': {'UBATCH': '2048', 'MOE_CACHE_MIB': '70430', 'DYN': '110', 'DMA': '0', 'SPEED': '105.6'},
@@ -85,6 +87,7 @@ STEPS = (('encoder', r'image encoder fetched', 'image encoder downloaded (1 GB)'
 LATER = (('loaded', 'loading the model onto the GPU'), ('pinned', 'freeing RAM and pinning experts'),
          ('engram', 'loading the Engram table (110 GB)'), ('warm', 'warming up'))
 ECHO, TTY, COLOR = [True], [False], [False]
+PATCHED, SAW_403 = [False], [False]  # the colab ssh 403 workaround ran once; a 403 was seen on the tunnel
 _log_lock = threading.Lock()
 _cache = {}
 
@@ -203,6 +206,66 @@ def colab_cmd():
     return [exe, '--auth', 'oauth2']
 
 
+def colab_ssh_py():
+    """Absolute path to the installed colab_cli/commands/ssh.py, or None when the CLI is not installed."""
+    home = os.path.expanduser('~')
+    roots = [os.path.join(home, '.local', 'share', 'uv', 'tools'),
+             os.path.join(home, '.local', 'pipx', 'venvs'),
+             os.path.join(home, '.local', 'lib')]
+    appdata = os.environ.get('APPDATA')
+    if appdata:
+        roots.append(os.path.join(appdata, 'Python'))
+    exe = (COLAB[0] if COLAB and COLAB[0] else '') or shutil.which('colab') or ''
+    if exe and os.path.exists(exe):
+        venv = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
+        if os.path.exists(os.path.join(venv, 'pyvenv.cfg')):  # a real venv (uv/pipx/venv), not a system prefix
+            roots.insert(0, venv)
+    for root in roots:
+        if root and os.path.isdir(root):
+            hits = glob.glob(os.path.join(root, '**', 'colab_cli', 'commands', 'ssh.py'), recursive=True)
+            if hits:
+                return hits[0]
+    return None
+
+
+def patch_colab_ssh():
+    """Apply the googlecolab/google-colab-cli#320 workaround to the installed CLI.
+
+    Since 2026-12-02 the Colab runtime rejects the /colab/ssh WebSocket upgrade with HTTP 403
+    whenever it carries an Origin header, and websocket-client sends one by default, so
+    `colab ssh --proxy-mode` fails on every fresh runtime while `colab exec` still works. The
+    one-line upstream fix (PR #325) adds suppress_origin=True; until a release ships it, patch
+    the installed file in place. Idempotent and best-effort: never fatal."""
+    if PATCHED[0]:
+        return True
+    PATCHED[0] = True
+    path = colab_ssh_py()
+    if not path:
+        return False
+    try:
+        with open(path, encoding='utf-8') as f:
+            src = f.read()
+    except OSError as e:
+        log('cannot read %s to apply the Colab SSH 403 fix: %s' % (path, e), echo=False)
+        return False
+    if 'suppress_origin' in src:  # already fixed, or a release that includes PR #325
+        return True
+    # 0.8.0/main: ws.connect(url, header=header); 0.7.x: ws.connect(url, header=[f"{_PUBKEY_HEADER}: {pubkey}"])
+    patched = re.sub(r'(ws\.connect\([^\n]*)(\))', r'\1, suppress_origin=True\2', src, count=1)
+    if patched == src:
+        log('Colab SSH 403 fix: no ws.connect(header=header) call found in %s; if ssh fails with 403, '
+            'apply googlecolab/google-colab-cli#325 by hand' % path, echo=False)
+        return False
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(patched)
+    except OSError as e:
+        log('cannot patch %s (Colab SSH may fail with 403): %s' % (path, e), echo=False)
+        return False
+    log('applied the Colab SSH 403 workaround (suppress_origin) to %s' % path)
+    return True
+
+
 def context_value(text):
     """Tokens per request: 32K, 64K, 131K, 262K or a number from 4096 to 262144 (rounded up to 256); None otherwise."""
     t = str(text).strip().lower().replace(',', '')
@@ -258,6 +321,17 @@ def api_key():
         with open(KEY_FILE) as f:
             _cache['key'] = f.read().strip()
     return _cache['key']
+
+
+def hf_token():
+    """Hugging Face token for faster downloads: $HF_TOKEN, else the git-ignored state/hf_token written by setup."""
+    if os.environ.get('HF_TOKEN'):
+        return os.environ['HF_TOKEN'].strip()
+    try:
+        with open(HF_TOKEN_FILE) as f:
+            return f.read().strip()
+    except OSError:
+        return ''
 
 
 def redact(text):
@@ -353,15 +427,22 @@ def no_gpu_reason(out):
     return 'busy' if BUSY_RE.search(out or '') else 'unknown'
 
 
+def _sanitize(text):
+    """Strips ANSI escapes and Unicode box-drawing noise from CLI output and collapses it to one line."""
+    text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text or '')
+    text = ''.join(ch for ch in text if not 0x2500 <= ord(ch) <= 0x257F)  # box drawing (rich panels)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
 def no_gpu_message(out, wait_min=0.0):
-    why, tail = no_gpu_reason(out), (out or '').strip()[-200:]
+    why, tail = no_gpu_reason(out), _sanitize(out)[-200:]
     if why == 'busy':
         msg = 'Colab has no G4 GPU free right now (the allocator answered HTTP 503); nothing was charged.'
         if wait_min:
             return msg + ' The G4 pool was still full after %s; try again later.' % minutes(wait_min)
         return msg + ' This is capacity, not your plan or your balance: retry in 15-30 minutes, or queue with: %s up --wait 30' % cli()
     if why == 'plan':
-        return 'your Colab plan cannot start a G4 GPU (compute units, entitlement or login): ' + tail
+        return 'your Colab plan cannot start a G4 GPU (compute units, entitlement or login): ' + (tail or 'check your balance and plan')
     return 'no G4 GPU from Colab: ' + (tail or 'the allocator gave no reason')
 
 
@@ -540,6 +621,23 @@ def cleanup_local(s):
     remove(SESSION)
 
 
+def resumable(s, owned=False, check_alive=True):
+    """True when s can be resumed on its existing G4: alive on Colab, not stopping, tries left, and no live owner.
+
+    owned=True is for the process that just failed (it still holds s['serve']); check_alive=False skips the slow
+    `colab sessions` call for callers that only need the cheap part (the watchdog, on every poll)."""
+    return bool(s and s.get('name') == NAME and not s.get('stopping') and s.get('resume', 0) < RESUME_TRIES and
+                (owned or not alive(s.get('serve'))) and (not check_alive or session_alive(s.get('name', NAME))))
+
+
+def mark_resume(s, err):
+    """Records a failed boot on s so the next `up` adopts the still-running G4 instead of allocating a new one."""
+    s['resume'] = s.get('resume', 0) + 1
+    s['resume_err'] = str(err)[:200]
+    s.pop('serve', None)  # this serve process is going away; a fresh `up` becomes the owner
+    save_session(s)
+
+
 def stop_cloud(s, reason):
     """Kills the tunnel, wipes secrets on the VM, stops it and logs the cost; returns True if it is still running."""
     s = s or {'name': NAME}
@@ -594,8 +692,8 @@ def missing_vm_files():
 def build_bundle(path):
     """Writes the VM tarball with LF line endings (Windows checkouts may have CRLF) and fixed file modes."""
     items = [(os.path.join(VM_DIR, f), 'vm/' + f, 0o644, None) for f in vm_files()] + [(KEY_FILE, 'secrets/key', 0o600, None)]
-    if os.environ.get('HF_TOKEN'):
-        items.append((None, 'secrets/hf_hdr', 0o600, ('Authorization: Bearer %s\n' % os.environ['HF_TOKEN'].strip()).encode()))
+    if hf_token():
+        items.append((None, 'secrets/hf_hdr', 0o600, ('Authorization: Bearer %s\n' % hf_token()).encode()))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0), 0o600)
     with os.fdopen(fd, 'wb') as f, tarfile.open(fileobj=f, mode='w:gz') as tar:
         for src, arc, mode, data in items:
@@ -704,8 +802,9 @@ def watchdog(name, t0, deadline):
             why = 'hard stop after %.2f h' % MAX_HOURS
         elif s is not None:
             orphan = None if alive(s.get('serve')) else (orphan or now)
-            if orphan and now - orphan >= IDLE_MIN * 60:
-                why = 'proxy gone for %.1f min' % IDLE_MIN
+            grace = IDLE_MIN * 60 * (RESUME_TRIES + 1) if resumable(s, check_alive=False) else IDLE_MIN * 60
+            if orphan and now - orphan >= grace:
+                why = 'proxy gone for %.1f min' % (grace / 60)
         if why:
             log('watchdog %s: %s, stopping the VM' % (name, why))
             kill_rec((s or {}).get('tunnel'))
@@ -724,6 +823,11 @@ def drain(p, on_create=None):
         line = raw.decode('utf-8', 'replace').strip()
         if line and not re.search(r'open failed: connect failed', line):
             log('tunnel: ' + line[-300:], echo=False)
+            if not SAW_403[0] and re.search(r'Forbidden \(HTTP 403\)', line):
+                SAW_403[0] = True
+                log('tunnel: Colab refused the SSH upgrade with HTTP 403 (google-colab-cli #320). llm.py applies '
+                    'the suppress_origin fix to the installed CLI; if it still fails, update it: '
+                    'uv tool upgrade google-colab-cli', echo=False)
             if on_create and re.search(r'\[colab\] Creating (runtime|session)', line):
                 on_create()
 
@@ -833,7 +937,18 @@ class Manager:
             self.state = 'stopping'
             self.cond.notify_all()
         log('start failed: ' + err)
-        self._stop('start failed')
+        s = self.sess
+        # Keep the G4 alive after a failed boot so the next `up` resumes on it (skipping the ~6 min allocation and the
+        # downloads already on the VM). stop_cloud wipes the VM's secrets, so a resumable session must not go through it.
+        if s is not None and resumable(s, owned=True):
+            mark_resume(s, err)
+            with self.tlock:
+                self.no_tunnel = True
+                self._kill_tunnel()
+            log('session %s kept for resume (try %d/%d); run %s up again to continue where it failed'
+                % (NAME, s['resume'], RESUME_TRIES, cli()), echo=False)
+        else:
+            self._stop('start failed')
 
     def request_stop(self, reason, only_idle=False):
         with self.cond:
@@ -883,9 +998,15 @@ class Manager:
         return ' and '.join(todo) if todo else rest[0] if rest else 'opening the endpoint'
 
     def _start(self, new):
+        patch_colab_ssh()  # self-heal the colab ssh 403 bug (#320) before any tunnel is spawned
         s = load_session()
         if session_alive():
-            log('session %s is running, adopting it' % NAME)
+            resume = resumable(s)
+            if resume:
+                log('resuming session %s (try %d/%d) after: %s'
+                    % (NAME, s.get('resume', 0) + 1, RESUME_TRIES, s.get('resume_err') or 'a failed boot'), echo=False)
+            else:
+                log('session %s is running, adopting it' % NAME)
             s = s or {'name': NAME, 'started': time.strftime('%Y-%m-%dT%H:%M:%S'), 't0': time.time(), 'stages': {}}
             s.pop('stopping', None)
             s['serve'] = me()
@@ -893,8 +1014,16 @@ class Manager:
                 s['watchdog'] = spawn_watchdog(s['t0'])
             save_session(s)
             self.sess = s
-            self.steps += [('allocated', time.time(), None), ('uploaded', time.time(), None)]
-            self._await_ready(s, adopted=True)
+            if resume:
+                # re-upload the bundle and re-run boot.sh on the same box: downloads skip by size and the build is
+                # incremental, so it picks up at the failed step (see vm/boot.sh)
+                s.pop('resume', None)
+                save_session(s)
+                s = self._launch_resume(s)
+                self._await_ready(s, adopted=False)
+            else:
+                self.steps += [('allocated', time.time(), None), ('uploaded', time.time(), None)]
+                self._await_ready(s, adopted=True)
         elif not new:
             if s:
                 cleanup_local(s)
@@ -919,7 +1048,7 @@ class Manager:
             if rc == 0 and 'READY' in out:
                 self.detail = None
                 return
-            log('allocation attempt %d failed: %s' % (attempt, out.strip()[-300:]))
+            log('allocation attempt %d failed: %s' % (attempt, _sanitize(out)[-300:]))
             self._check_stop()
             if no_gpu_reason(out) == 'plan':
                 break  # a plan or login problem: waiting for machines will not fix it
@@ -971,6 +1100,19 @@ class Manager:
         self._stage(s, 'allocated', t0)
         log('G4 allocated after %.0f s' % s['stages']['allocated'])
         self.steps.append(('allocated', time.time(), 'G4 GPU allocated'))
+        return self._upload_and_boot(s, t0, envs)
+
+    def _launch_resume(self, s):
+        """Re-runs the upload + boot on a kept G4 after a failed boot, so it continues at the failed step."""
+        self._check_stop()
+        t0 = s.get('t0') or time.time()
+        log('resuming on the kept G4: re-running the boot (downloads and build continue where they stopped)')
+        s = self._upload_and_boot(s, t0, boot_env())
+        s['resume'] = 0
+        save_session(s)
+        return s
+
+    def _upload_and_boot(self, s, t0, envs):
         bundle = os.path.join(STATE, 'bundle.tgz')
         try:
             build_bundle(bundle)
@@ -981,11 +1123,11 @@ class Manager:
             except OSError:
                 pass
         if rc != 0 or 'Upload failed' in out:
-            raise StartError('bundle upload failed: ' + out.strip()[-200:])
+            raise StartError('bundle upload failed: ' + (_sanitize(out)[-200:] or 'no detail'))
         self._check_stop()
         rc, out = vmx(boot_cmd(envs), 60)
         if 'BOOT_STARTED' not in out:
-            raise StartError('boot start failed: ' + out.strip()[-300:])
+            raise StartError('boot start failed: ' + (_sanitize(out)[-300:] or 'no detail'))
         self._stage(s, 'boot_started', t0)
         self.steps.append(('uploaded', time.time(), None))
         log('boot started on the GPU VM after %.0f s; ready in about 4 minutes' % s['stages']['boot_started'])
@@ -1018,6 +1160,10 @@ class Manager:
             if self.tunnel is None or self.tunnel.poll() is not None:
                 # never respawn the bridge for a session colab no longer lists: proxy-mode would create a new one
                 if spawns and (spawns >= 5 or not session_alive()):
+                    if SAW_403[0]:
+                        raise StartError('Colab refused the SSH tunnel with HTTP 403 (google-colab-cli #320); llm.py '
+                                         'tried to apply the suppress_origin fix. Update the CLI once a release with '
+                                         'PR #325 is out: uv tool upgrade google-colab-cli')
                     raise StartError('tunnel kept failing or the VM disappeared during boot')
                 self._kill_tunnel()
                 self._spawn_tunnel(s)
@@ -1737,6 +1883,7 @@ def setup():
         COLAB = colab_cmd()
         if not colab_present():
             sys.exit('Installed, but "colab" is not on PATH yet. Open a new terminal and run this again.')
+    patch_colab_ssh()  # apply the colab ssh 403 workaround (#320) to the installed CLI
     bal, rate = usage()
     if bal is None:
         if not (sys.stdin and sys.stdin.isatty()):
@@ -1756,6 +1903,10 @@ def setup():
         rc, out = run([find_tool('ssh-keygen'), '-q', '-t', 'ed25519', '-N', '', '-C', 'llm-ds41', '-f', SSH_KEY], 30)
         if rc:
             sys.exit('ssh-keygen failed: ' + out)
+    if not os.path.exists(HF_TOKEN_FILE) and os.environ.get('HF_TOKEN'):
+        fd = os.open(HF_TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0), 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write((os.environ['HF_TOKEN'].strip() + '\n').encode())
     write_opencode()
     return bal
 
@@ -1830,12 +1981,22 @@ def cmd_up():
             time.sleep(0.3)
             held = serve_running()
     conn, r = control_call(held['port'], '/_llm/up', {'wait': WAIT_MIN}, 120)
-    kind, rest = follow(r, paint('Starting a Colab G4 GPU', 'bold') + paint(' · about 4 minutes' + (
-        '' if WAIT_MIN <= 0 else ', waiting up to %s for a free machine' % minutes(WAIT_MIN)), 'dim'))
+    pending = load_session()
+    resuming = bool(pending and pending.get('resume'))
+    if resuming:
+        header = paint('Resuming the Colab G4 GPU', 'bold') + paint(' · picking up where the last boot failed', 'dim')
+    else:
+        header = paint('Starting a Colab G4 GPU', 'bold') + paint(' · about 4 minutes' + (
+            '' if WAIT_MIN <= 0 else ', waiting up to %s for a free machine' % minutes(WAIT_MIN)), 'dim')
+    kind, rest = follow(r, header)
     conn.close()
     if kind != 'READY':
         print(paint('Start failed: ' + (rest or 'the local endpoint closed the connection'), 'red'))
-        sys.exit('Details: %s logs' % cli())
+        kept = load_session()
+        if kept and kept.get('resume'):
+            print(paint('The G4 is kept running; run %s up again to resume on it (try %d of %d)'
+                        % (cli(), kept['resume'], RESUME_TRIES), 'dim'))
+        sys.exit(1)
     secs = int(rest or 0)
     print(paint('%s The GPU is already running' % glyph('●', '*') if secs < 2 else '\n%s Ready after %s' % (glyph('✓', '+'), mmss(secs)),
                 'bold', 'green'))
@@ -1905,7 +2066,10 @@ def cmd_logs():
     raw = _read(LOG)
     print(redact(raw.decode('utf-8', 'replace')[-3000:]) if raw is not None else '(no local log)')
     if session_alive():
-        rc, out = vmx('cat /content/res/timeline.txt; tail -n 25 /content/res/server.log', 40)
+        rc, out = vmx('cat /content/res/timeline.txt; echo "--- build ---"; cat /content/res/build.txt 2>/dev/null; '
+                      'echo "--- cmake ---"; tail -n 20 /content/res/build_cmake.log 2>/dev/null; '
+                      'echo "--- make ---"; tail -n 30 /content/res/build_make.log 2>/dev/null; '
+                      'echo "--- server ---"; tail -n 25 /content/res/server.log 2>/dev/null', 40)
         print(redact(out))
 
 

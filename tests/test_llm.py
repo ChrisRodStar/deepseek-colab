@@ -537,6 +537,33 @@ class ProxyTests(unittest.TestCase):
         c.assert_all_stopped(self)
         self.assertFalse(os.path.exists(os.path.join(c.state, 'serve.lock')))
 
+    def test_16_failed_boot_keeps_the_g4_and_up_resumes_it(self):
+        # a failed boot must not stop the G4: the next `up` adopts it and retries only the failed step
+        c = Case(self, LLM_BOOT_ENV='FAKE_MODE=failonce', FAKE_BOOT_S='1')
+        c.serve()
+        r = c.req()
+        self.assertEqual(r.status, 503)
+        self.assertIn('FAILED', json.loads(r.raw)['error']['message'] if not r.data else json.loads(r.data[-1])['error']['message'])
+        c.wait(lambda: (c.session_json() or {}).get('resume') == 1, 15)
+        self.assertEqual(len(c.sessions()), 1)  # the G4 is still there
+        self.assertIn('kept for resume', c.log())
+        r = c.llm('up', timeout=90)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('Resuming the Colab GPU', r.stdout)
+        self.assertEqual(c.req().status, 200)
+        self.assertEqual(len(c.calls('new')), 1)  # no second G4 was allocated
+        c.llm('down')
+        c.assert_all_stopped(self)
+
+    def test_17_resume_gives_up_after_the_retry_budget(self):
+        # a session that keeps failing is stopped for good once LLM_RESUME_TRIES is spent
+        c = Case(self, LLM_BOOT_ENV='FAKE_MODE=fail', FAKE_BOOT_S='1', LLM_RESUME_TRIES='1')
+        c.serve()
+        self.assertEqual(c.req().status, 503)
+        c.wait(lambda: c.sessions() == {} and c.session_json() is None, 20)
+        self.assertGreaterEqual(len(c.calls('stop')), 1)
+        c.assert_all_stopped(self)
+
 
 class UnitTests(unittest.TestCase):
     @classmethod
