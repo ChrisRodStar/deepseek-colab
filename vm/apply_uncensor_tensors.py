@@ -1,4 +1,4 @@
-"""Overwrites the 82 edited tensors in the ISTA shards with the uncensored bytes, sha256 checked. usage: python3 -I applypatch.py SHARD_DIR PATCH_DIR"""
+"""Overwrites the 82 edited tensors in the ISTA shards with the uncensored bytes, sha256 checked. usage: python3 -I apply_uncensor_tensors.py SHARD_DIR PATCH_DIR"""
 import hashlib, json, os, sys
 
 RUNG = os.environ.get('RUNG', 'IQ2_XXS')

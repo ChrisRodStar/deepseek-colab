@@ -1,4 +1,4 @@
-"""Stand-in for vm/boot.sh: checks the bundle, writes the timeline, runs mock_llama.py as the server and then the real vm/gate.py."""
+"""Stand-in for vm/boot.sh: checks the bundle, writes the timeline, runs fake_llama_server.py as the server and then the real vm/readiness_gate.py."""
 import json, os, subprocess, sys, time, urllib.request
 
 C = os.getcwd()
@@ -20,7 +20,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if k in ('CTX', 'UBATCH', 'MMPROJ', 'MOE_CACHE_MIB', 'DYN', 'DRAFT', 'UNCENSOR') or k.startswith('X_')}
     env['FAKE_MODE'] = MODE
     files = [os.path.relpath(os.path.join(d, f), C) for d, _, fs in os.walk(V) for f in fs]
-    want = ['secrets/key', 'vm/libpin.so', 'vm/boot.sh', 'vm/serve.sh', 'vm/build.sh', 'vm/patches/series']
+    want = ['secrets/key', 'vm/libpin.so', 'vm/boot.sh', 'vm/start_llama_server.sh', 'vm/build_llama_cpp.sh', 'vm/patches/series']
     check = {'missing': [p for p in want if not os.path.exists(os.path.join(C, p))],
              'crlf': [f for f in files + ['secrets/key'] if b'\r' in open(os.path.join(C, f), 'rb').read()],
              'secrets': sorted(os.listdir(os.path.join(C, 'secrets'))),
@@ -30,14 +30,19 @@ def main():
         json.dump(check, f)
     st('boot start fake mode=%s' % MODE)
     time.sleep(BOOT_S / 2)
-    if MODE.startswith('fail'):
-        st('%s FAILED' % ('build' if MODE == 'failonce' else 'backbone'))
+    fail_once_marker = os.path.join(R, 'failonce.done')
+    fail_once = MODE == 'failonce' and not os.path.exists(fail_once_marker)
+    if fail_once:
+        with open(fail_once_marker, 'x'):
+            pass
+    if fail_once or MODE == 'fail':
+        st('%s FAILED' % ('build' if fail_once else 'backbone'))
         st('fetch FAILED, stopping')
         return 1
     st('backbone fetched')
     port = os.environ['FAKE_VM_INNER_PORT']
     with open(os.path.join(R, 'server.log'), 'w') as log:
-        p = subprocess.Popen([sys.executable, os.path.join(TESTS, 'mock_llama.py'), port, '0.5'],
+        p = subprocess.Popen([sys.executable, os.path.join(TESTS, 'fake_llama_server.py'), port, '0.5'],
                              env=dict(os.environ, MOCK_KEY=open('secrets/key').read().strip(), PYTHONDONTWRITEBYTECODE='1'),
                              stdout=log, stderr=subprocess.STDOUT)
     with open(os.path.join(R, 'server.pid'), 'w') as f:
@@ -62,7 +67,7 @@ def main():
     st('first token (warmup done)')
     with open(os.path.join(R, 'gate_open_at'), 'w') as f:
         f.write(repr(time.time()))
-    g = subprocess.Popen([sys.executable, os.path.join(V, 'gate.py'), os.environ['FAKE_VM_PORT'], port], stdout=subprocess.PIPE,
+    g = subprocess.Popen([sys.executable, os.path.join(V, 'readiness_gate.py'), os.environ['FAKE_VM_PORT'], port], stdout=subprocess.PIPE,
                          env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
     st('gate open 18080' if 'gate open' in g.stdout.readline().decode() else 'gate FAILED')
     return 0

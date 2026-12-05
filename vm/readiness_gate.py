@@ -1,4 +1,4 @@
-"""TCP forwarder started only after READY, so port 18080 exists only once every weight byte is in place. usage: python3 gate.py LISTEN_PORT TARGET_PORT"""
+"""TCP forwarder started only after READY, so port 18080 exists only once every weight byte is in place. usage: python3 readiness_gate.py LISTEN_PORT TARGET_PORT"""
 import asyncio, socket, sys
 
 LISTEN, TARGET = int(sys.argv[1]), int(sys.argv[2])

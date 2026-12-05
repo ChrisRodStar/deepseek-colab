@@ -88,7 +88,7 @@ Each start spends about 4 minutes (about 0.6 units) on downloading and loading. 
 
 ## Read next
 
-- [SETUP.md](SETUP.md): every platform, settings, connecting apps, troubleshooting.
+- [docs/setup.md](docs/setup.md): every platform, settings, connecting apps, troubleshooting.
 - [AGENT_START_HERE.md](AGENT_START_HERE.md): point your AI coding agent here and it can set things up and help you.
 - [docs/how-it-works.md](docs/how-it-works.md): the memory layout, the boot sequence and every patch.
 

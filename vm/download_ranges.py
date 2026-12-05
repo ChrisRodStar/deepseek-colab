@@ -1,4 +1,4 @@
-"""Parallel HTTP range fetcher: all jobs share one worker pool, chunks land in place via dd. usage: python3 pfetch.py JOBS.json [--workers 64] [--chunk-mb 64] [--log FILE] [--tag NAME]"""
+"""Parallel HTTP range fetcher: all jobs share one worker pool, chunks land in place via dd. usage: python3 download_ranges.py JOBS.json [--workers 64] [--chunk-mb 64] [--log FILE] [--tag NAME]"""
 import argparse, json, os, queue, subprocess, sys, threading, time, urllib.request
 
 

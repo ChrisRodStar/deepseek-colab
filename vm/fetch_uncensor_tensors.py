@@ -1,4 +1,4 @@
-"""Builds the uncensor patch: AtomicChat's 82 edited tensors by HTTP range reads, addressed by ISTA shard and offset. usage: python3 -I mkpatch.py OUT_DIR"""
+"""Builds the uncensor patch: AtomicChat's 82 edited tensors by HTTP range reads, addressed by ISTA shard and offset. usage: python3 -I fetch_uncensor_tensors.py OUT_DIR"""
 import concurrent.futures, hashlib, json, os, struct, sys, urllib.request
 
 ATOMIC_REV = 'b8bca19979431f96126ceac8cbe0ee7160a28f8a'

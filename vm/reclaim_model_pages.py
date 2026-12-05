@@ -1,4 +1,4 @@
-"""Frees RAM-disk pages of tensors the server already holds in VRAM (punch holes, file size kept), or lists ranges for pin.c. usage: punch.py CPU_REGEX FILE... | --experts RESIDENT FILE... | --pin-cold OUT RESIDENT FILE..."""
+"""Frees RAM-disk pages of tensors the server already holds in VRAM (punch holes, file size kept), or lists ranges for pin_model_pages.c. usage: reclaim_model_pages.py CPU_REGEX FILE... | --experts RESIDENT FILE... | --pin-cold OUT RESIDENT FILE..."""
 import ctypes, os, re, struct, sys
 
 SCALAR = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}

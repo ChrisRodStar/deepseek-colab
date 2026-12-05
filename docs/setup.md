@@ -176,18 +176,19 @@ The full local log is `state/llm.log`. Keys and tokens are redacted there.
 ## Files
 
 ```text
-llm.py               the whole client: setup, endpoint, VM lifecycle
+llm.py               launcher for running directly from a checkout
+deepseek_colab/      local setup, proxy, SSH tunnel, and GPU session lifecycle
 vm/boot.sh           cold start on the VM: downloads, build, server, memory layout
-vm/serve.sh          llama-server flags
-vm/build.sh          builds llama.cpp b11963 with vm/patches/series
+vm/start_llama_server.sh          llama-server flags
+vm/build_llama_cpp.sh          builds llama.cpp b11963 with vm/patches/series
 vm/patches/          PR #30966 plus 21 patches, applied in series order
-vm/*.py, vm/pin.c    downloader, uncensor splice, RAM punching, page pinning, port gate
+vm/*.py, vm/pin_model_pages.c    downloader, uncensor splice, RAM punching, page pinning, port gate
 docs/                how it works, graphics, the video
 tests/               offline tests with a fake Colab CLI and a mock server
 state/               your API key, SSH key, logs (created on first run, never committed)
 ```
 
-Tests (Linux, offline, about 80 s): `python3 -B -m unittest -v tests/test_llm.py`
+Tests (Linux, offline, about two minutes): `python3 -B -m unittest discover -v -s tests -t .`
 
 ## Uninstall
 

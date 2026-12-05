@@ -1,4 +1,4 @@
-"""Check that every linked shard has its published byte size. usage: python3 -I checksizes.py MODEL_DIR"""
+"""Check that every linked shard has its published byte size. usage: python3 -I verify_shard_sizes.py MODEL_DIR"""
 import os, sys
 RUNG = 'IQ2_XXS'
 SIZES = {1: 5780704, 2: 39535781184, 3: 39736712000, 4: 39036908384, 5: 19923784832, 6: 110595290816}

@@ -12,7 +12,7 @@ DeepSeek V4.1 Flash has 552 billion parameters in 40 layers, plus a 196-billion-
 | DSpark draft model, Q8_0 | unsloth | 8.0 GB |
 | Image encoder (mmproj, BF16) | ISTA-DASLab | 1.0 GB |
 
-AtomicChat's uncensored files are ISTA-DASLab's shards in an older layout, with exactly those 82 tensors replaced by tensors of the same type and size. `vm/mkpatch.py` reads only those bytes from AtomicChat's repo, and `vm/applypatch.py` writes them over ISTA's tensors at their offsets, checking every sha256. The result is the uncensored model in the current layout without a second 249 GB download. `UNCENSOR=0` skips the splice.
+AtomicChat's uncensored files are ISTA-DASLab's shards in an older layout, with exactly those 82 tensors replaced by tensors of the same type and size. `vm/fetch_uncensor_tensors.py` reads only those bytes from AtomicChat's repo, and `vm/apply_uncensor_tensors.py` writes them over ISTA's tensors at their offsets, checking every sha256. The result is the uncensored model in the current layout without a second 249 GB download. `UNCENSOR=0` skips the splice.
 
 ## Where every byte lives
 
@@ -26,7 +26,7 @@ The G4 VM has an RTX PRO 6000 Blackwell (96 GB), 190 GB of RAM and a local disk 
 | draft model, KV cache for 2 x 262K, compute buffers | |
 | image encoder (when image input is on) | at least 2.1 GB stays free |
 
-Each token picks 6 of the 384 routed experts in every layer, and the choice is skewed. The cache is filled in the order of `vm/profile-IQ2_XXS.txt`, a hotness ranking measured on real traffic. Once those experts are on the GPU, their RAM copies are punched out of the RAM disk (`vm/punch.py`), which is what makes room for the Engram table. On a miss, the expert is copied from pinned host memory into a dynamic slot and computed on the GPU, so all expert math happens on the GPU.
+Each token picks 6 of the 384 routed experts in every layer, and the choice is skewed. The cache is filled in the order of `vm/profile-IQ2_XXS.txt`, a hotness ranking measured on real traffic. Once those experts are on the GPU, their RAM copies are punched out of the RAM disk (`vm/reclaim_model_pages.py`), which is what makes room for the Engram table. On a miss, the expert is copied from pinned host memory into a dynamic slot and computed on the GPU, so all expert math happens on the GPU.
 
 RAM is the binding limit. The cache size and slot count of the two layouts in `LAYOUTS` (`llm.py`) were measured so that RAM never drops below 2 GB, even with a 245K-token prompt.
 
@@ -34,12 +34,12 @@ RAM is the binding limit. The cache size and slot count of the two layouts in `L
 
 `vm/boot.sh` writes a timeline that `llm.py logs` shows:
 
-1. In parallel: download the backbone (64 parallel range requests, about 3.5 GB/s from Hugging Face's CDN) and the draft model, fetch the uncensored tensors and the image encoder, and build llama.cpp (`vm/build.sh`, about 2 minutes on the VM's CPUs).
+1. In parallel: download the backbone (64 parallel range requests, about 3.5 GB/s from Hugging Face's CDN) and the draft model, fetch the uncensored tensors and the image encoder, and build llama.cpp (`vm/build_llama_cpp.sh`, about 2 minutes on the VM's CPUs).
 2. Check the shard sizes and apply the splice. The Engram file starts as an empty sparse file with its real header.
 3. Start llama-server. Once it is healthy, verify that the weights sit on the GPU, then free their RAM copies and the resident experts.
-4. Pin the cold experts with `cudaHostRegister` (`vm/pin.c`, preloaded into the server), so misses copy at PCIe speed.
+4. Pin the cold experts with `cudaHostRegister` (`vm/pin_model_pages.c`, preloaded into the server), so misses copy at PCIe speed.
 5. Download the Engram table into the hole that the punching left.
-6. Send one warmup request, then start `vm/gate.py` on port 18080. The tunnel from `llm.py` can connect at any time, but only reaches the server after this point, so no request ever sees a half-filled Engram table.
+6. Send one warmup request, then start `vm/readiness_gate.py` on port 18080. The tunnel from `llm.py` can connect at any time, but only reaches the server after this point, so no request ever sees a half-filled Engram table.
 
 ## Why decoding is fast
 
@@ -53,7 +53,7 @@ Prefill uses DeepSeek's encoder-decoder structure (CED). Prompt tokens before th
 
 ## The patches
 
-`vm/build.sh` applies `vm/patches/series` in order to llama.cpp b11963 at a pinned commit. The step times are milliseconds per verify step on identical texts, measured on one VM each.
+`vm/build_llama_cpp.sh` applies `vm/patches/series` in order to llama.cpp b11963 at a pinned commit. The step times are milliseconds per verify step on identical texts, measured on one VM each.
 
 | Patch | What it does | Measured |
 | --- | --- | --- |

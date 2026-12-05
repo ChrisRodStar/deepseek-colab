@@ -33,7 +33,7 @@ def vm(name):
 
 def rewrite(cmd, name):
     """Maps VM paths into the fake VM dir and swaps gcc and boot.sh for harmless stand-ins; refuses anything else heavy."""
-    cmd = cmd.replace('gcc -shared -fPIC -O2 -o vm/libpin.so vm/pin.c -ldl -lpthread', 'cp vm/pin.c vm/libpin.so')
+    cmd = cmd.replace('gcc -shared -fPIC -O2 -o vm/libpin.so vm/pin_model_pages.c -ldl -lpthread', 'cp vm/pin_model_pages.c vm/libpin.so')
     cmd = cmd.replace('bash vm/boot.sh', '%s %s' % (sys.executable, os.path.join(TESTS, 'fake_boot.py')))
     cmd = cmd.replace('/content', os.path.join(vm(name), 'content')).replace('/root/', os.path.join(vm(name), 'root') + '/')
     if any(re.search(r'(^|[\s;&(])%s\b' % w, cmd) for w in REFUSE):

@@ -1,17 +1,17 @@
 # AGENT_START_HERE
 
-You are an AI agent helping someone use this repo. Read this file fully; it is enough to set the project up, run it, connect apps to it and fix the usual problems. Deeper references: `SETUP.md` (user guide), `docs/how-it-works.md` (internals).
+You are an AI agent helping someone use this repo. Read this file fully; it is enough to set the project up, run it, connect apps to it and fix the usual problems. Deeper references: `docs/setup.md` (user guide), `docs/how-it-works.md` (internals).
 
 ## What this is
 
 `llm.py` turns a Google Colab G4 GPU into a private OpenAI-compatible endpoint on the user's computer, serving uncensored DeepSeek V4.1 Flash (2-bit GGUF, about 249 GB including its Engram table). The user needs Google AI Pro (200 Colab compute units a month) or Colab Pro (100 a month), Python 3.9+ and an OpenSSH client. The GPU costs about 9 compute units per hour. Nothing heavy runs locally.
 
 ```text
-app --HTTP--> llm.py on 127.0.0.1:18080 --SSH tunnel (colab ssh --proxy-mode)--> G4 VM: gate.py :18080 --> llama-server :18081
+app --HTTP--> llm.py on 127.0.0.1:18080 --SSH tunnel (colab ssh --proxy-mode)--> G4 VM: readiness_gate.py :18080 --> llama-server :18081
 ```
 
-- `llm.py` (stdlib only) is the whole client. It installs Google's Colab CLI if asked, logs in, creates keys, allocates the VM with `colab new --gpu G4`, uploads `vm/`, runs `vm/boot.sh`, holds the tunnel, proxies requests, and stops the VM when idle.
-- `vm/boot.sh` downloads the weights from Hugging Face into a RAM disk, splices in the uncensored tensors (`vm/mkpatch.py`, `vm/applypatch.py`), builds llama.cpp b11963 with `vm/patches/series` (`vm/build.sh`), starts the server (`vm/serve.sh`), frees RAM that the GPU already holds (`vm/punch.py`), pins the cold experts (`vm/pin.c`), fills the Engram table, and finally opens port 18080 (`vm/gate.py`).
+- `llm.py` launches the stdlib-only client in deepseek_colab/. The client installs Google's Colab CLI if asked, logs in, creates keys, allocates the VM with `colab new --gpu G4`, uploads `vm/`, runs `vm/boot.sh`, holds the tunnel, proxies requests, and stops the VM when idle.
+- `vm/boot.sh` downloads the weights from Hugging Face into a RAM disk, splices in the uncensored tensors (`vm/fetch_uncensor_tensors.py`, `vm/apply_uncensor_tensors.py`), builds llama.cpp b11963 with `vm/patches/series` (`vm/build_llama_cpp.sh`), starts the server (`vm/start_llama_server.sh`), frees RAM that the GPU already holds (`vm/reclaim_model_pages.py`), pins the cold experts (`vm/pin_model_pages.c`), fills the Engram table, and finally opens port 18080 (`vm/readiness_gate.py`).
 - Image input and context per request are separate settings, mapped to two measured GPU memory layouts in `LAYOUTS` in `llm.py`: text only up to 131,072 tokens runs at 118.7 tok/s; image input on, or more context, runs at 105.6 tok/s (up to 262,144 tokens per request). `--fast` is the text-only 131K preset.
 
 ## Commands
@@ -70,7 +70,7 @@ Start with `python3 llm.py status`, then `python3 llm.py logs`. The VM timeline 
 | port in use | another program on 18080 | `LLM_PORT=18081` |
 | endpoint dead but the VM may still run | crash or reboot of the user's computer | `python3 llm.py down`; it adopts and stops the session |
 
-Settings are environment variables (`LLM_IDLE_MIN`, `LLM_MAX_HOURS`, `LLM_PORT`, `LLM_IMAGES`, `LLM_CONTEXT`, `LLM_PROFILE`, `LLM_BIND`, `HF_TOKEN`, `UNCENSOR`, `DRAFT`, `LLM_MIN_BALANCE`, `LLM_WAIT_MIN`). The full table is in `SETUP.md`. They take effect when the background endpoint starts, so run `down` first.
+Settings are environment variables (`LLM_IDLE_MIN`, `LLM_MAX_HOURS`, `LLM_PORT`, `LLM_IMAGES`, `LLM_CONTEXT`, `LLM_PROFILE`, `LLM_BIND`, `HF_TOKEN`, `UNCENSOR`, `DRAFT`, `LLM_MIN_BALANCE`, `LLM_WAIT_MIN`). The full table is in `docs/setup.md`. They take effect when the background endpoint starts, so run `down` first.
 
 ## Facts you can quote
 
@@ -89,11 +89,11 @@ These were measured on the G4 at reasoning effort max, one answer stream at a ti
 | --- | --- |
 | `llm.py` | `setup()` first run; `Manager` VM lifecycle (start, tunnel, idle stop, repair); `Handler` HTTP proxy (`/v1/*`, local `/v1/models`, `/_llm/*` control); `watchdog()` detached guard; `LAYOUTS`, `BOOT_KEYS` |
 | `vm/boot.sh` | the boot sequence and its timeline (`/content/res/timeline.txt`) |
-| `vm/serve.sh` | llama-server flags and the runtime switches of the patches |
-| `vm/build.sh`, `vm/patches/` | llama.cpp b11963 at a pinned commit, with the patch series |
-| `vm/jobs.py`, `vm/pfetch.py` | download jobs at pinned Hugging Face revisions, parallel range fetcher |
-| `vm/mkpatch.py`, `vm/applypatch.py` | builds and applies the uncensor splice (sha256 checked) |
-| `vm/punch.py`, `vm/pin.c` | frees RAM the GPU already holds; pins cold experts for DMA |
-| `vm/gate.py` | opens the public port only when everything is loaded |
+| `vm/start_llama_server.sh` | llama-server flags and the runtime switches of the patches |
+| `vm/build_llama_cpp.sh`, `vm/patches/` | llama.cpp b11963 at a pinned commit, with the patch series |
+| `vm/build_download_jobs.py`, `vm/download_ranges.py` | download jobs at pinned Hugging Face revisions, parallel range fetcher |
+| `vm/fetch_uncensor_tensors.py`, `vm/apply_uncensor_tensors.py` | builds and applies the uncensor splice (sha256 checked) |
+| `vm/reclaim_model_pages.py`, `vm/pin_model_pages.c` | frees RAM the GPU already holds; pins cold experts for DMA |
+| `vm/readiness_gate.py` | opens the public port only when everything is loaded |
 | `vm/profile-IQ2_XXS.txt` | expert hotness order used to fill the GPU cache |
-| `tests/` | offline tests: `python3 -B -m unittest -v tests/test_llm.py` (Linux) |
+| `tests/` | offline tests: `python3 -B -m unittest discover -v -s tests -t .` (Linux) |

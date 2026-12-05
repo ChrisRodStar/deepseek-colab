@@ -1,4 +1,4 @@
-"""Writes the pfetch job list of one download (backbone shards, Engram or DSpark draft) at pinned HF revisions. usage: python3 jobs.py backbone|engram|draft DEST_DIR OUT.json"""
+"""Writes the range downloader job list of one download (backbone shards, Engram or DSpark draft) at pinned HF revisions. usage: python3 build_download_jobs.py backbone|engram|draft DEST_DIR OUT.json"""
 import json, os, sys
 
 HF = 'https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF/resolve/a419d74cd28d5b9f8c5e2b9077d11a609c17bc32/'
